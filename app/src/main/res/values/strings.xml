@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Alternative Voice Button</string>
+    <string name="service_description">Показывает кнопку микрофона, когда открыта клавиатура, и вставляет надиктованный текст в поле ввода. Речь распознаётся на телефоне и никуда не отправляется.</string>
+</resources>
