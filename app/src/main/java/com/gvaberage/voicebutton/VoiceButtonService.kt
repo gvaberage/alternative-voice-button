@@ -19,10 +19,13 @@ import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.text.InputType
 import android.util.Log
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
+import android.view.KeyCharacterMap
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.ViewConfiguration
 import android.view.WindowManager
@@ -48,6 +51,7 @@ class VoiceButtonService : AccessibilityService(), Dictation.Listener {
     private lateinit var blobParams: WindowManager.LayoutParams
     private lateinit var caption: CaptionView
     private lateinit var captionParams: WindowManager.LayoutParams
+    private lateinit var undoKey: UndoKey
     private var attached = false
     private var captionShown = false
     private var keyboard: Rect? = null
@@ -79,6 +83,16 @@ class VoiceButtonService : AccessibilityService(), Dictation.Listener {
         captionParams = overlay(0, WindowManager.LayoutParams.WRAP_CONTENT, touchable = false)
             .apply { gravity = Gravity.BOTTOM or Gravity.LEFT }
         setUpTouch()
+        undoKey = UndoKey(
+            this, wm, overlay(size, size, touchable = true), overlay(size, size, touchable = false),
+            onUndo = { pressZ(KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON) },
+            onRedo = {
+                pressZ(
+                    KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON or
+                        KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON
+                )
+            },
+        )
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel("rec", "Запись голоса", NotificationManager.IMPORTANCE_LOW)
         )
@@ -105,6 +119,7 @@ class VoiceButtonService : AccessibilityService(), Dictation.Listener {
             runCatching { unregisterReceiver(screenOff) }
             dictation?.cancel()
             hideLive()
+            undoKey.hide()
             if (attached) { wm.removeView(button); wm.removeView(blob) }
             recognizer.shutdown()
         }
@@ -145,6 +160,9 @@ class VoiceButtonService : AccessibilityService(), Dictation.Listener {
             wm.removeView(blob)
             attached = false
         }
+        // Not in terminals and the like (no input type): there Ctrl+Z stops the running program.
+        val kb = keyboard
+        if (kb != null && show && (editor()?.inputType ?: 0) != 0) undoKey.show(kb, params) else undoKey.hide()
     }
 
     /** The place is kept relative to the keyboard's top right corner. By default it covers Gboard's own mic. */
@@ -394,6 +412,29 @@ class VoiceButtonService : AccessibilityService(), Dictation.Listener {
                 connection.deleteSurroundingText(delete, 0)
             }
             if (text.isNotEmpty()) connection.commitText(text, 1, null)
+        }
+    }
+
+    /** Ctrl+Z or Ctrl+Shift+Z, exactly as from a hardware keyboard: the app's own undo history does the work. */
+    private fun pressZ(meta: Int) {
+        if (Build.VERSION.SDK_INT < 33) return
+        if (button.state != ButtonView.State.IDLE) {
+            toast("Сначала закончи диктовку")
+            return
+        }
+        val connection = inputMethod?.currentInputConnection ?: return
+        // Release the word the keyboard is still composing, or it would put it back over the undone text.
+        // Only without a selection: an empty commit would delete the selected text.
+        val around = connection.getSurroundingText(0, 0, 0)
+        if (around != null && around.selectionStart == around.selectionEnd) connection.commitText("", 1, null)
+        val now = SystemClock.uptimeMillis()
+        for (action in intArrayOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
+            connection.sendKeyEvent(
+                KeyEvent(
+                    now, now, action, KeyEvent.KEYCODE_Z, 0, meta, KeyCharacterMap.VIRTUAL_KEYBOARD, 0,
+                    KeyEvent.FLAG_SOFT_KEYBOARD or KeyEvent.FLAG_KEEP_TOUCH_MODE
+                )
+            )
         }
     }
 
