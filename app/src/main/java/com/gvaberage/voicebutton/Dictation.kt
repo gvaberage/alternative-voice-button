@@ -182,7 +182,7 @@ class Dictation(private val context: Context, private val recognizer: Recognizer
         recognizer.post {
             if (!cancelled) guarded {
                 parts += Part(recognizer.recognize(samples), atPause)
-                showPreview(parts)
+                if (running) showPreview(parts) // otherwise the final text is about to come
             }
         }
     }

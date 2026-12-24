@@ -31,7 +31,7 @@ android {
         applicationId = "com.gvaberage.voicebutton"
         minSdk = 30
         targetSdk = 37
-        versionCode = 2 // raise for every APK that goes to the phone
+        versionCode = 3 // raise for every APK that goes to the phone
         versionName = "0.1.$versionCode"
     }
 

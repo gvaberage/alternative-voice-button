@@ -53,6 +53,8 @@ class VoiceButtonService : AccessibilityService(), Dictation.Listener {
     private var keyboard: Rect? = null
     private var dictation: Dictation? = null
     private var target: String? = null
+    private var live: LiveText? = null
+    private var misses = 0
     private var dragging = false
     private val refresh = Runnable { update() }
 
@@ -155,15 +157,22 @@ class VoiceButtonService : AccessibilityService(), Dictation.Listener {
     // --- Live feedback: the blob around the button and the caption above the keyboard ---
 
     private fun showLive() {
-        caption.text = "Говори…"
         placeLive()
-        if (!captionShown) { wm.addView(caption, captionParams); captionShown = true }
         blob.active = true
+    }
+
+    private fun showCaption(text: String) {
+        caption.text = text
+        if (!captionShown) { wm.addView(caption, captionParams); captionShown = true }
+    }
+
+    private fun hideCaption() {
+        if (captionShown) { wm.removeView(caption); captionShown = false }
     }
 
     private fun hideLive() {
         blob.active = false
-        if (captionShown) { wm.removeView(caption); captionShown = false }
+        hideCaption()
     }
 
     private fun moveLive() {
@@ -264,6 +273,9 @@ class VoiceButtonService : AccessibilityService(), Dictation.Listener {
             Log.w("VoiceButton", "startForeground refused", e) // recording may still work; silence is detected
         }
         target = fieldId()
+        misses = 0
+        // Without a real text connection (old Android, terminals, some games) the text shows in the caption instead.
+        live = if (Build.VERSION.SDK_INT >= 33 && (editor()?.inputType ?: 0) != 0) LiveText(ConnectedField()) else null
         button.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
         button.state = ButtonView.State.RECORDING
         showLive()
@@ -279,12 +291,14 @@ class VoiceButtonService : AccessibilityService(), Dictation.Listener {
 
     private fun cancelRecording() {
         dictation?.cancel()
-        toast("Диктовка отменена")
+        val clean = live?.let { it.typed.isEmpty() || (fieldId() == target && it.undo()) } ?: true
+        toast(if (clean) "Диктовка отменена" else "Диктовка отменена, но поле изменилось: текст не убран")
         idle()
     }
 
     private fun idle() {
         dictation = null
+        live = null
         hideLive()
         stopForeground(STOP_FOREGROUND_REMOVE)
         button.state = ButtonView.State.IDLE
@@ -293,21 +307,41 @@ class VoiceButtonService : AccessibilityService(), Dictation.Listener {
 
     override fun onLevel(level: Float) = blob.setLevel(level)
 
-    override fun onPreview(text: String) { caption.text = text }
+    override fun onPreview(text: String) {
+        val typed = live
+        if (typed != null && fieldId() == target && typed.update(text)) {
+            misses = 0
+            hideCaption()
+        } else if (typed == null || ++misses >= 2) {
+            showCaption(text)
+        }
+    }
 
     override fun onDone(text: String, error: String?) {
+        val typed = live
+        live = null
         idle()
+        val shown = typed?.typed.orEmpty().trim()
+        if (error != null && shown.length > text.length) {
+            toast(error) // the live text has more than the final one: keep it
+            return
+        }
         if (text.isBlank()) {
-            toast(error ?: "Ничего не расслышал")
+            if (shown.isEmpty()) toast(error ?: "Ничего не расслышал")
             return
         }
         if (error != null) toast("$error, вставляю то, что есть")
-        // Never type into a field other than the one the dictation was started in.
-        if (fieldId() != target || !insert(text)) {
-            copy(text)
-            toast("Текст в буфере обмена")
-        }
+        if (!deliver(typed, text)) main.postDelayed({
+            if (!deliver(typed, text)) {
+                copy(text)
+                toast("Поле изменилось, весь текст в буфере обмена")
+            }
+        }, 200)
     }
+
+    /** Never types into a field other than the one the dictation was started in. */
+    private fun deliver(typed: LiveText?, text: String): Boolean =
+        fieldId() == target && (typed?.update(text) ?: insert(text))
 
     // --- The text field ---
 
@@ -332,23 +366,36 @@ class VoiceButtonService : AccessibilityService(), Dictation.Listener {
         }
     }
 
+    /** For fields without live typing: all at once, when the dictation is over. */
     private fun insert(text: String): Boolean {
         if (Build.VERSION.SDK_INT >= 33) {
-            val connection = inputMethod?.currentInputConnection
-            if (connection != null) {
-                val around = connection.getSurroundingText(1, 0, 0)
-                val before = around?.let { it.text.getOrNull(it.selectionStart - 1) }
-                connection.commitText(spaced(before, text), 1, null)
-                return true
-            }
+            inputMethod?.currentInputConnection?.let { it.commitText(text, 1, null); return true }
         }
-        // Older Android or an app without a proper connection: paste. The text also stays in the clipboard.
         copy(text)
         return focusedNode()?.performAction(AccessibilityNodeInfo.ACTION_PASTE) == true
     }
 
-    private fun spaced(before: Char?, text: String) =
-        if (before == null || before.isWhitespace() || before in "([{«\"") text else " $text"
+    @android.annotation.TargetApi(33)
+    private inner class ConnectedField : LiveText.Field {
+        override fun read(length: Int): LiveText.Snapshot? {
+            val s = inputMethod?.currentInputConnection?.getSurroundingText(length, 0, 0) ?: return null
+            val from = minOf(s.selectionStart, s.selectionEnd)
+            val to = maxOf(s.selectionStart, s.selectionEnd)
+            if (from < 0 || to > s.text.length) return null
+            return LiveText.Snapshot(s.text.substring(0, from).takeLast(length), s.text.substring(from, to))
+        }
+
+        override fun replace(delete: Int, text: String) {
+            val connection = inputMethod?.currentInputConnection ?: return
+            if (delete > 0) {
+                // The keyboard may be holding the last word as "being composed", and deletion skips such a word.
+                // An empty commit releases it.
+                connection.commitText("", 1, null)
+                connection.deleteSurroundingText(delete, 0)
+            }
+            if (text.isNotEmpty()) connection.commitText(text, 1, null)
+        }
+    }
 
     private fun copy(text: String) =
         getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Диктовка", text))
