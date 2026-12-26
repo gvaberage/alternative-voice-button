@@ -8,17 +8,21 @@ object Joiner {
     private const val END = ".!?…"
     private const val ANY = "$END,;:—-"
 
-    /** [finished] is false for the live preview: the last sentence is still being spoken. */
-    fun join(parts: List<Part>, finished: Boolean = true): String {
+    /**
+     * [finished] is false for the live preview: the last sentence is still being spoken.
+     * With [names], sentences start with a small letter unless the first word is a name.
+     */
+    fun join(parts: List<Part>, finished: Boolean = true, names: Names? = null): String {
         val out = StringBuilder()
         var prevAtPause = true
         for (p in parts) {
             var text = p.text.trim().replace(Regex("(?<!\\.)\\.\\.$"), ".")
             if (text.isEmpty()) continue
+            if (names != null) text = names.lowerStarts(text)
             if (out.isNotEmpty()) {
                 if (out.last() !in ANY) {
                     if (prevAtPause) out.append('.')
-                    else text = text.replaceFirstChar { it.lowercase() } // the middle of a sentence
+                    else if (names == null) text = text.replaceFirstChar { it.lowercase() } // the middle of a sentence
                 }
                 out.append(' ')
             }

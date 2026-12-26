@@ -16,6 +16,7 @@ import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
 import java.io.File
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import kotlin.math.log10
 import kotlin.math.sqrt
 
@@ -31,15 +32,18 @@ class Recognizer(private val context: Context) {
     private var engine: OfflineRecognizer? = null // touched only on the worker
     private val unload = Runnable { worker.execute { engine?.release(); engine = null } }
 
-    /** Everything runs on one thread, in order: load, then chunks, then the final callback. */
+    /**
+     * Everything runs on one thread, in order: load, then chunks, then the final callback.
+     * After [shutdown] it does nothing: a dictation may still be winding down when the service is turned off.
+     */
     fun post(block: () -> Unit) {
         main.removeCallbacks(unload)
-        worker.execute(block)
+        try { worker.execute(block) } catch (e: RejectedExecutionException) { Log.w("VoiceButton", "already shut down") }
     }
 
     fun releaseLater() {
         main.removeCallbacks(unload)
-        main.postDelayed(unload, KEEP_MS)
+        if (!worker.isShutdown) main.postDelayed(unload, KEEP_MS)
     }
 
     fun shutdown() {
@@ -106,9 +110,14 @@ class Dictation(private val context: Context, private val recognizer: Recognizer
     // Touched only on the recognizer's worker thread.
     private val parts = ArrayList<Part>()
     private var error: String? = null
+    private var names: Names? = null
 
     fun start() {
-        recognizer.post { guarded { recognizer.load() } }
+        val lowercase = Settings.lowercase(context)
+        recognizer.post {
+            if (lowercase) guarded { names = Names.get(context) }
+            guarded { recognizer.load() }
+        }
         Thread({ record() }, "mic").start()
     }
 
@@ -125,7 +134,7 @@ class Dictation(private val context: Context, private val recognizer: Recognizer
             recognizer.post { error = error ?: "Микрофон недоступен" }
         }
         recognizer.post {
-            val text = Joiner.join(parts)
+            val text = Joiner.join(parts, names = names)
             val err = error
             main.post {
                 recognizer.releaseLater()
@@ -209,7 +218,7 @@ class Dictation(private val context: Context, private val recognizer: Recognizer
     }
 
     private fun showPreview(heard: List<Part>) {
-        val text = Joiner.join(heard, finished = false)
+        val text = Joiner.join(heard, finished = false, names = names)
         if (text.isNotEmpty()) main.post { if (!cancelled) listener.onPreview(text) }
     }
 

@@ -12,6 +12,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.PixelFormat
@@ -62,6 +63,9 @@ class VoiceButtonService : AccessibilityService(), Dictation.Listener {
     private var dragging = false
     private val refresh = Runnable { update() }
 
+    // Kept in a field: Android holds only a weak reference to it.
+    private val settingsChanged = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> scheduleUpdate() }
+
     private val screenOff = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (button.state == ButtonView.State.RECORDING) finishRecording()
@@ -97,6 +101,7 @@ class VoiceButtonService : AccessibilityService(), Dictation.Listener {
             NotificationChannel("rec", "Запись голоса", NotificationManager.IMPORTANCE_LOW)
         )
         registerReceiver(screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF))
+        Settings.prefs(this).registerOnSharedPreferenceChangeListener(settingsChanged)
         update()
     }
 
@@ -117,6 +122,7 @@ class VoiceButtonService : AccessibilityService(), Dictation.Listener {
     override fun onDestroy() {
         if (::recognizer.isInitialized) {
             runCatching { unregisterReceiver(screenOff) }
+            Settings.prefs(this).unregisterOnSharedPreferenceChangeListener(settingsChanged)
             dictation?.cancel()
             hideLive()
             undoKey.hide()
@@ -162,7 +168,8 @@ class VoiceButtonService : AccessibilityService(), Dictation.Listener {
         }
         // Not in terminals and the like (no input type): there Ctrl+Z stops the running program.
         val kb = keyboard
-        if (kb != null && show && (editor()?.inputType ?: 0) != 0) undoKey.show(kb, params) else undoKey.hide()
+        val undo = kb != null && show && Settings.undoKey(this) && (editor()?.inputType ?: 0) != 0
+        if (undo) undoKey.show(kb, params) else undoKey.hide()
     }
 
     /** The place is kept relative to the keyboard's top right corner. By default it covers Gboard's own mic. */
